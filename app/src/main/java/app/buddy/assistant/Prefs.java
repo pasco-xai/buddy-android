@@ -1224,4 +1224,22 @@ final class Prefs {
     static void setWaiting(Context c, String json) {
         sp(c).edit().putString("waiting", json).apply();
     }
+
+    /** Saved custom OpenAI-compatible endpoints (baseUrl, model, optional fetched models list) as JSON array. */
+    static String openAiCompatConfigs(Context c) {
+        return sp(c).getString("openai_compat_configs", "[]");
+    }
+
+    static void setOpenAiCompatConfigs(Context c, String json) {
+        sp(c).edit().putString("openai_compat_configs", json).apply();
+    }
+
+    /** Active OpenAI-compatible endpoint id. */
+    static String openAiCompatActive(Context c) {
+        return sp(c).getString("openai_compat_active", "");
+    }
+
+    static void setOpenAiCompatActive(Context c, String id) {
+        sp(c).edit().putString("openai_compat_active", id == null ? "" : id).apply();
+    }
 }

@@ -79,6 +79,9 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
     private BackgroundPanel backgroundPanel;
     private Button recheck;
     private boolean resumed;
+    private Sessions.Msg streamingMsg;
+    private TextView streamingTv;
+    private boolean streamingActive;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -551,6 +554,9 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
         log = null;
         round = null;
         hint = null;
+        streamingMsg = null;
+        streamingTv = null;
+        streamingActive = false;
         if (ses.messages.isEmpty()) {
             hint = text(this, hintText(), 14, MUTED);
             hint.setGravity(Gravity.CENTER);
@@ -643,7 +649,7 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
 
     /** The empty-chat hint mentions Linux tools when the chat has them. */
     private String hintText() {
-        return getString(ses.dev ? R.string.chat_empty_hint_dev : R.string.chat_empty_hint, ses.brainName());
+        return getString(!Account.isNative(ses.backend) && ses.dev ? R.string.chat_empty_hint_dev : R.string.chat_empty_hint, ses.brainName());
     }
 
     /** The last message shown here: if the chat moved on while this screen was hidden, it's redrawn on return. */
@@ -750,7 +756,7 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
     private void renderSlash() {
         slashList.removeAllViews();
         String t = input.getText().toString();
-        if (!t.matches("/[a-z0-9-]*") || !Linux.installed(this)) {
+        if (!t.matches("/[a-z0-9-]*") || Account.isNative(ses.backend) || !Linux.installed(this)) {
             slashList.setVisibility(View.GONE);
             return;
         }
@@ -820,6 +826,13 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
             finish();
             return;
         }
+        if (streamingActive && !ses.running) {
+            streamingActive = false;
+            streamingMsg = null;
+            streamingTv = null;
+            showAll();
+            if (following) scrollToEnd();
+        }
         refresh();
     }
 
@@ -834,6 +847,18 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
             show(msg);
             lastShown = msg;
             // only when the user is at the end: reading earlier messages, a running chat pulled them down (issue #73)
+            if (follow) scrollToEnd();
+        }
+    }
+
+    @Override
+    public void onStream(Sessions.Session s, Sessions.Msg msg) {
+        if (s != ses || msg == null) return;
+        if (msg == streamingMsg && streamingTv != null) {
+            boolean follow = following;
+            streamingTv.setText(Ui.markdown(msg.text, null));
+            links(streamingTv);
+            MathRender.track(streamingTv);
             if (follow) scrollToEnd();
         }
     }
@@ -878,6 +903,10 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
     /** The agents this chat could run on: its own and every other signed-in one. */
     private java.util.List<String[]> agents() {
         java.util.List<String[]> agents = new java.util.ArrayList<>();
+        agents.add(new String[]{Account.GEMINI, Account.nameOf(Account.GEMINI)});
+        if (Account.OPENAI_COMPAT.equals(ses.backend) || OpenAiCompatClient.hasConfigured(this)) {
+            agents.add(new String[]{Account.OPENAI_COMPAT, Account.nameOf(Account.OPENAI_COMPAT)});
+        }
         for (Account a : Account.ALL) {
             if (a.agent.equals(ses.backend) || SetupState.signedIn(this, a.agent)) agents.add(new String[]{a.agent, a.name()});
         }
@@ -928,6 +957,16 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
         TextView sub = text(this, getString(R.string.chat_model_subtitle), 13, MUTED);
         sub.setPaddingRelative(0, dp(this, 2), 0, dp(this, 10));
         c.addView(sub);
+        if (Account.OPENAI_COMPAT.equals(ses.backend)) {
+            Button cfg = button(this, getString(R.string.openai_compat_manage), false);
+            cfg.setOnClickListener(v -> {
+                d[0].dismiss();
+                OpenAiCompatSheet.show(this, ep -> refresh());
+            });
+            LinearLayout.LayoutParams cfgP = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(this, 44));
+            cfgP.bottomMargin = dp(this, 12);
+            c.addView(cfg, cfgP);
+        }
         final boolean auto = Auto.applies(this, ses);
         if (Auto.eligible(this, ses)) { // Auto (issue #32): free agents, one after the other
             c.addView(autoRow(d), full());
@@ -3309,13 +3348,24 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
             });
         }
         usageRan = ses.running;
-        if (linux != null) paintLinuxChip(this, linux, ses.dev);
+        boolean nativeBackend = Account.isNative(ses.backend);
+        if (linux != null) {
+            linux.setVisibility(!nativeBackend && Linux.installed(this) ? View.VISIBLE : View.GONE);
+            if (!nativeBackend) paintLinuxChip(this, linux, ses.dev);
+        }
         if (approvals != null) {
             approvals.setVisibility(hub.approvalsEditable(ses) ? View.VISIBLE : View.GONE);
             paintApprovals(this, approvals, ses.approvals);
         }
-        paintBackgroundChip();
-        checkBackground(false);
+        if (live != null) {
+            live.setVisibility(!nativeBackend && CodexLive.available(this, ses) ? View.VISIBLE : View.GONE);
+        }
+        if (nativeBackend) {
+            if (bgChip != null) bgChip.setVisibility(View.GONE);
+        } else {
+            paintBackgroundChip();
+            checkBackground(false);
+        }
         renderHelpers();
         renderTeam();
         if (resumed && ses.teamDraft != null && !ses.teamDraft.shown) { // a team the user asked for in the chat: the setup, with what they said
@@ -4064,6 +4114,16 @@ public class ChatActivity extends Screen implements ChatHub.Listener, Browser.Li
                 break;
             }
             case BUDDY: { // Buddy 3: replies read as plain text on the page, no bubble
+                if (ses.running && m != null && m == lastMsg() && Account.isNative(ses.backend)) {
+                    TextView tv = replyText(text);
+                    streamingMsg = m;
+                    streamingTv = tv;
+                    streamingActive = true;
+                    v = tv;
+                    p.width = LinearLayout.LayoutParams.MATCH_PARENT;
+                    p.topMargin = dp(this, 14);
+                    break;
+                }
                 java.util.List<String[]> parts = Ui.tableParts(text);
                 if (parts.size() == 1 && "text".equals(parts.get(0)[0])) {
                     v = replyText(text);

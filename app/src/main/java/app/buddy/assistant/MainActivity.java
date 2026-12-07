@@ -37,6 +37,7 @@ public class MainActivity extends Screen implements ChatHub.Listener, Account.Li
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        AppCheckSetup.configureAppCheck(this, getIntent());
         hub = ChatHub.get(this);
         if (!Prefs.onboarded(this)) {
             // already set up: no need for the guide
@@ -206,9 +207,12 @@ public class MainActivity extends Screen implements ChatHub.Listener, Account.Li
         LinearLayout name = column(this);
         name.setPaddingRelative(dp(this, 12), 0, 0, 0);
         name.addView(title(this, "Buddy", 15));
+        String defBackend = Prefs.backend(this);
+        boolean nativeReady = Account.isNative(defBackend) && ready;
         LinearLayout status = row(this);
         status.addView(dot(this, ready ? OK : ACCENT, 7));
-        TextView st = monoText(this, ready ? getString(R.string.main_status_ready, "127.0.0.1:" + McpServer.PORT)
+        TextView st = monoText(this, nativeReady ? Account.nameOf(defBackend) + " · " + getString(R.string.conn_ready)
+                : ready ? getString(R.string.main_status_ready, "127.0.0.1:" + McpServer.PORT)
                 : getString(R.string.main_status_setup, setup.count(), 5), 12, MUTED);
         st.setPaddingRelative(dp(this, 6), 0, 0, 0);
         status.addView(st);
@@ -237,7 +241,7 @@ public class MainActivity extends Screen implements ChatHub.Listener, Account.Li
             return;
         }
 
-        if (!ready || setup.next() >= 0 && setup.next() < 3) {
+        if (!ready || (!Account.isNative(defBackend) && setup.next() >= 0 && setup.next() < 3)) {
             LinearLayout warn = row(this);
             warn.setPaddingRelative(dp(this, 16), dp(this, 14), dp(this, 12), dp(this, 14));
             warn.setBackground(rounded(this, ACCENT_SOFT, 20));
@@ -662,6 +666,82 @@ public class MainActivity extends Screen implements ChatHub.Listener, Account.Li
             c.addView(r, full());
         }
         String def = Prefs.backend(this);
+        {
+            LinearLayout gr = row(this);
+            gr.setPaddingRelative(dp(this, 4), dp(this, 12), dp(this, 4), dp(this, 12));
+            gr.setBackgroundResource(ripple(this, false));
+            gr.addView(agentTile(this, Account.GEMINI));
+            LinearLayout gt = column(this);
+            gt.setPaddingRelative(dp(this, 14), 0, 0, 0);
+            LinearLayout gtr = row(this);
+            gtr.addView(title(this, getString(R.string.agent_gemini), 15));
+            TextView badge = monoText(this, getString(R.string.agent_native_badge), 11, OK);
+            badge.setPaddingRelative(dp(this, 6), dp(this, 1), dp(this, 6), dp(this, 1));
+            badge.setBackground(rounded(this, Theme.withAlpha(OK, 0x22), 6));
+            LinearLayout.LayoutParams bp = wrap();
+            bp.setMarginStart(dp(this, 8));
+            gtr.addView(badge, bp);
+            if (Account.GEMINI.equals(def)) {
+                TextView tag = monoText(this, getString(R.string.main_new_chat_default), 11, ACCENT_TEXT);
+                tag.setPaddingRelative(dp(this, 6), dp(this, 1), dp(this, 6), dp(this, 1));
+                tag.setBackground(rounded(this, ACCENT_SOFT, 6));
+                LinearLayout.LayoutParams tp = wrap();
+                tp.setMarginStart(dp(this, 6));
+                gtr.addView(tag, tp);
+            }
+            gt.addView(gtr);
+            gt.addView(text(this, getString(R.string.agent_gemini_tagline), 13, MUTED));
+            gr.addView(gt, weight1());
+            gr.addView(icon(this, R.drawable.ms_chevron_right, MUTED, 22));
+            gr.setOnClickListener(v -> {
+                d[0].dismiss();
+                open(hub.create(Account.GEMINI, true, false));
+            });
+            c.addView(gr, full());
+
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.active(this);
+            LinearLayout or = row(this);
+            or.setPaddingRelative(dp(this, 4), dp(this, 12), dp(this, 4), dp(this, 12));
+            or.setBackgroundResource(ripple(this, false));
+            or.addView(agentTile(this, Account.OPENAI_COMPAT));
+            LinearLayout ot = column(this);
+            ot.setPaddingRelative(dp(this, 14), 0, 0, 0);
+            LinearLayout otr = row(this);
+            otr.addView(title(this, OpenAiCompatClient.activeDisplayName(), 15));
+            if (Account.OPENAI_COMPAT.equals(def)) {
+                TextView tag = monoText(this, getString(R.string.main_new_chat_default), 11, ACCENT_TEXT);
+                tag.setPaddingRelative(dp(this, 6), dp(this, 1), dp(this, 6), dp(this, 1));
+                tag.setBackground(rounded(this, ACCENT_SOFT, 6));
+                LinearLayout.LayoutParams tp = wrap();
+                tp.setMarginStart(dp(this, 8));
+                otr.addView(tag, tp);
+            }
+            ot.addView(otr);
+            ot.addView(text(this, ep != null
+                    ? ep.model + " · " + OpenAiCompatClient.hostLabel(ep.baseUrl)
+                    : getString(R.string.agent_openai_compat_tagline), 13, MUTED));
+            or.addView(ot, weight1());
+            if (ep != null) {
+                android.widget.ImageButton cfgBtn = iconButton(this, R.drawable.ms_tune, getString(R.string.openai_compat_manage));
+                cfgBtn.setOnClickListener(v -> {
+                    d[0].dismiss();
+                    OpenAiCompatSheet.show(this, saved -> newChatSheet());
+                });
+                or.addView(cfgBtn, new LinearLayout.LayoutParams(dp(this, 40), dp(this, 40)));
+            }
+            or.addView(icon(this, R.drawable.ms_chevron_right, MUTED, 22));
+            or.setOnClickListener(v -> {
+                d[0].dismiss();
+                if (ep != null) {
+                    open(hub.create(Account.OPENAI_COMPAT, true, false));
+                } else {
+                    OpenAiCompatSheet.show(this, saved -> {
+                        if (saved != null) open(hub.create(Account.OPENAI_COMPAT, true, false));
+                    });
+                }
+            });
+            c.addView(or, full());
+        }
         for (Account acc : Account.ALL) {
             String[] a = {acc.agent, acc.name(), acc.tagline()};
             // agents that aren't set up are greyed out; tapping one opens its setup instead of a chat

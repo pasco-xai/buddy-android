@@ -2249,6 +2249,63 @@ final class Bubble implements ChatHub.Listener {
             sessionList.addView(r, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
         String def = Prefs.backend(svc);
+        {
+            LinearLayout gr = Ui.listRow(svc);
+            gr.setGravity(Gravity.CENTER_VERTICAL);
+            gr.setPaddingRelative(dp(8), dp(12), dp(8), dp(12));
+            gr.addView(Ui.agentTile(svc, Account.GEMINI));
+            LinearLayout gt = new LinearLayout(svc);
+            gt.setOrientation(LinearLayout.VERTICAL);
+            gt.setPaddingRelative(dp(14), 0, 0, 0);
+            LinearLayout gtr = new LinearLayout(svc);
+            gtr.setGravity(Gravity.CENTER_VERTICAL);
+            gtr.addView(Ui.title(svc, svc.getString(R.string.agent_gemini), 15));
+            TextView nBadge = Ui.monoText(svc, svc.getString(R.string.agent_native_badge), 11, Ui.OK);
+            nBadge.setPaddingRelative(dp(6), dp(1), dp(6), dp(1));
+            nBadge.setBackground(rounded(Theme.withAlpha(Ui.OK, 0x22), 6, 0, 0));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            bp.setMarginStart(dp(8));
+            gtr.addView(nBadge, bp);
+            gt.addView(gtr);
+            gt.addView(Ui.text(svc, svc.getString(R.string.agent_gemini_tagline), 13, Ui.MUTED));
+            gr.addView(gt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            gr.addView(Ui.icon(svc, R.drawable.ms_chevron_right, Ui.MUTED, 22));
+            gr.setOnClickListener(v -> {
+                picking = false;
+                pickDev = false;
+                newChat(Account.GEMINI);
+            });
+            sessionList.addView(gr, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.active(svc);
+            LinearLayout or = Ui.listRow(svc);
+            or.setGravity(Gravity.CENTER_VERTICAL);
+            or.setPaddingRelative(dp(8), dp(12), dp(8), dp(12));
+            if (ep == null) or.setAlpha(0.75f);
+            or.addView(Ui.agentTile(svc, Account.OPENAI_COMPAT));
+            LinearLayout ot = new LinearLayout(svc);
+            ot.setOrientation(LinearLayout.VERTICAL);
+            ot.setPaddingRelative(dp(14), 0, 0, 0);
+            ot.addView(Ui.title(svc, OpenAiCompatClient.activeDisplayName(), 15));
+            ot.addView(Ui.text(svc, ep != null
+                    ? ep.model + " · " + OpenAiCompatClient.hostLabel(ep.baseUrl)
+                    : svc.getString(R.string.agent_openai_compat_tagline), 13, Ui.MUTED));
+            or.addView(ot, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            or.addView(Ui.icon(svc, R.drawable.ms_chevron_right, Ui.MUTED, 22));
+            or.setOnClickListener(v -> {
+                picking = false;
+                if (ep != null) {
+                    pickDev = false;
+                    newChat(Account.OPENAI_COMPAT);
+                } else {
+                    collapse();
+                    svc.startActivity(new android.content.Intent(svc, AddConnectionActivity.class)
+                            .putExtra(AddConnectionActivity.EXTRA_TAB, AddConnectionActivity.KEYS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                }
+            });
+            sessionList.addView(or, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
         for (Account acc : Account.ALL) {
             boolean ready = SetupState.signedIn(svc, acc.agent);
             LinearLayout r = Ui.listRow(svc);
@@ -2300,6 +2357,9 @@ final class Bubble implements ChatHub.Listener {
         showListMode();
         messages.removeAllViews();
         log = null;
+        streamMsg = null;
+        streamTv = null;
+        streamActive = false;
         renderedFor = sessions.current;
         Sessions.Session ses = sessions.current;
         if (ses.messages.isEmpty()) {
@@ -2344,12 +2404,15 @@ final class Bubble implements ChatHub.Listener {
         subtitle.setText(Models.chip(ses));
         modelChip.setVisibility(showingList ? View.GONE : View.VISIBLE);
         renderHelpers(showingList ? null : ses);
-        linuxTag.setVisibility(!showingList && ses.dev ? View.VISIBLE : View.GONE);
-        bgChip.setVisibility(!showingList && Linux.installed(svc) ? View.VISIBLE : View.GONE);
+        boolean nativeBackend = Account.isNative(ses.backend);
+        linuxTag.setVisibility(!showingList && !nativeBackend && ses.dev ? View.VISIBLE : View.GONE);
+        bgChip.setVisibility(!showingList && !nativeBackend && Linux.installed(svc) ? View.VISIBLE : View.GONE);
         approvals.setVisibility(!showingList && hub.approvalsEditable(ses) ? View.VISIBLE : View.GONE);
         Ui.paintApprovals(svc, approvals, ses.approvals);
-        paintBackgroundChip();
-        checkBackground(false);
+        if (!nativeBackend) {
+            paintBackgroundChip();
+            checkBackground(false);
+        }
         boolean working = !showingList && (ses.running || controlling);
         strip.setVisibility(working ? View.VISIBLE : View.GONE);
         stripText.setText(!ses.status.isEmpty() ? ses.status
@@ -2378,9 +2441,20 @@ final class Bubble implements ChatHub.Listener {
 
     // ------------------------------------------------------- hub listener
 
+    private Sessions.Msg streamMsg;
+    private TextView streamTv;
+    private boolean streamActive;
+
     @Override
     public void onChatsChanged() {
         if (renderedFor != sessions.current && !showingList) {
+            renderCurrent();
+            return;
+        }
+        if (streamActive && !sessions.current.running && renderedFor == sessions.current && !showingList) {
+            streamActive = false;
+            streamMsg = null;
+            streamTv = null;
             renderCurrent();
             return;
         }
@@ -2407,8 +2481,46 @@ final class Bubble implements ChatHub.Listener {
 
     @Override
     public void onMessage(Sessions.Session ses, Sessions.Msg msg) {
-        if (ses == sessions.current && renderedFor == ses) showMessage(msg);
+        if (ses == sessions.current && renderedFor == ses) {
+            if (ses.running && msg.kind == Kind.BUDDY && Account.isNative(ses.backend)) {
+                showNativeStream(msg);
+            } else {
+                showMessage(msg);
+            }
+        }
         if (msg.kind == Kind.BUDDY && !(expanded && ses == sessions.current && !showingList)) vibrate(30);
+    }
+
+    @Override
+    public void onStream(Sessions.Session ses, Sessions.Msg msg) {
+        if (ses == sessions.current && renderedFor == ses && msg != null) {
+            if (streamMsg == msg && streamTv != null) {
+                streamTv.setText(Ui.markdown(msg.text, this::collapse));
+                Ui.linkifyForService(streamTv, this::collapse);
+                MathRender.track(streamTv);
+                followEnd();
+            } else {
+                showNativeStream(msg);
+            }
+        }
+    }
+
+    private void showNativeStream(Sessions.Msg msg) {
+        View hint = messages.findViewWithTag("hint");
+        if (hint != null) messages.removeView(hint);
+        if (log != null) {
+            log.finish();
+            log = null;
+        }
+        TextView tv = replyText(msg.text);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(12);
+        messages.addView(tv, p);
+        streamMsg = msg;
+        streamTv = tv;
+        streamActive = true;
+        followEnd();
     }
 
     /** The approval being asked right now (shown inline in the chat screen too), or null. */

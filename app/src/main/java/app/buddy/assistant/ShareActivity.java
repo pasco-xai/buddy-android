@@ -56,7 +56,13 @@ public final class ShareActivity extends Screen {
         // a new chat with any agent that's signed in, the default first
         c.addView(sectionLabel(this, getString(R.string.main_new_chat)));
         String def = Prefs.backend(this);
-        c.addView(choice(def, getString(R.string.share_new_chat, Account.of(def).name()), null), full());
+        c.addView(choice(def, getString(R.string.share_new_chat, Account.nameOf(def)), null), full());
+        if (!Account.GEMINI.equals(def)) {
+            c.addView(choice(Account.GEMINI, getString(R.string.share_new_chat, Account.nameOf(Account.GEMINI)), null), full());
+        }
+        if (!Account.OPENAI_COMPAT.equals(def) && SetupState.signedIn(this, Account.OPENAI_COMPAT)) {
+            c.addView(choice(Account.OPENAI_COMPAT, getString(R.string.share_new_chat, Account.nameOf(Account.OPENAI_COMPAT)), null), full());
+        }
         for (Account acc : Account.ALL) {
             if (acc.agent.equals(def) || !SetupState.signedIn(this, acc.agent)) continue;
             c.addView(choice(acc.agent, getString(R.string.share_new_chat, acc.name()), null), full());

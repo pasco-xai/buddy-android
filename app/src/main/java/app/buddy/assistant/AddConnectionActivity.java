@@ -206,6 +206,19 @@ public class AddConnectionActivity extends Screen implements Account.Listener, C
     /** Ways to start without paying: what you get, what it asks of you and what happens to what you send. */
     private void free() {
         lead(getString(R.string.conn_free_lead));
+        LinearLayout gc = card(agentTile(this, Account.GEMINI), getString(R.string.conn_gemini_native_title),
+                getString(R.string.agents_on_gemini), getString(R.string.conn_ready), OK);
+        fact(gc, R.drawable.ms_speed, R.string.conn_gemini_native_sub);
+        action(gc, Account.GEMINI.equals(Prefs.backend(this)) ? getString(R.string.conn_open)
+                : getString(R.string.conn_gemini_use_default), v -> {
+            Prefs.setBackend(this, Account.GEMINI);
+            ChatHub hub = ChatHub.get(this);
+            Sessions.Session s = hub.create(Account.GEMINI, true, false);
+            hub.select(s);
+            startActivity(new Intent(this, ChatActivity.class).putExtra("id", s.id));
+            finish();
+        });
+
         boolean oc = SetupState.signedIn(this, "opencode");
         LinearLayout c = card(agentTile(this, "opencode"), getString(R.string.conn_opencode_free), runsIn("opencode"),
                 oc ? getString(R.string.conn_ready) : null, OK);
@@ -311,6 +324,10 @@ public class AddConnectionActivity extends Screen implements Account.Listener, C
             presetRow(other, pr, getString(R.string.conn_paste_key));
         }
         serviceRow(other, getString(R.string.conn_custom), getString(R.string.conn_custom_sub), "", null, v -> keys(""));
+        serviceRow(other, getString(R.string.conn_openai_compat_title),
+                getString(R.string.conn_openai_compat_sub),
+                OpenAiCompatClient.hasConfigured(this) ? OpenAiCompatClient.activeDisplayName() : "",
+                null, v -> OpenAiCompatSheet.show(this, ep -> render()));
     }
 
     /** Models Buddy runs on the phone itself: what that means here, the list as it stands, and the way to its screen. */
@@ -335,6 +352,11 @@ public class AddConnectionActivity extends Screen implements Account.Listener, C
     /** A model server of the user's own: the ones saved, what it takes, and the sheet that adds one. */
     private void servers() {
         lead(getString(R.string.conn_servers_lead));
+        LinearLayout compatSec = section(getString(R.string.agent_openai_compat));
+        serviceRow(compatSec, getString(R.string.conn_openai_compat_title),
+                getString(R.string.conn_openai_compat_sub),
+                OpenAiCompatClient.hasConfigured(this) ? OpenAiCompatClient.activeDisplayName() : "",
+                null, v -> OpenAiCompatSheet.show(this, ep -> render()));
         LinearLayout mine = null;
         for (Providers.P p : Providers.all()) {
             if (!p.local() || OnPhone.ID.equals(p.id)) continue; // (the models on this phone have their own tab)

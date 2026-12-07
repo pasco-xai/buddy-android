@@ -22,38 +22,35 @@ final class SetupState {
         return BuddyApp.str(STEP_NAMES[n]);
     }
 
+    private final String backend;
     final boolean[] done = new boolean[5];
 
     SetupState(Context c) {
-        String agent = Prefs.backend(c);
+        backend = Prefs.backend(c);
         done[0] = accessibilityEnabled(c);
-        done[1] = installed(c, agent);
-        done[2] = signedIn(c, agent);
+        done[1] = installed(c, backend);
+        done[2] = signedIn(c, backend);
         done[3] = batteryOk(c);
         done[4] = Prefs.hadReply(c);
     }
 
     static boolean installed(Context c, String agent) {
+        if (Account.isNative(agent)) return true;
         String s = Prefs.agentState(c, agent);
         return Linux.installed(c) && s != null && !"NEED_INSTALL".equals(s);
     }
 
     static boolean signedIn(Context c, String agent) {
+        if (Account.GEMINI.equals(agent)) return true;
+        if (Account.OPENAI_COMPAT.equals(agent)) return OpenAiCompatClient.hasConfigured(c);
         return Linux.installed(c) && "SIGNED_IN".equals(Prefs.agentState(c, agent));
     }
 
     /**
-     * The one agent that's set up when no other is, else null: New chat then has nothing to ask and opens a chat
-     * with it (issue #106). The list of all agents stays a long press away.
+     * Always offer the full New chat sheet so both built-in Gemini and OpenAI-compatible endpoints remain one tap away.
      */
     static String onlyReady(Context c) {
-        String one = null;
-        for (Account a : Account.ALL) {
-            if (!signedIn(c, a.agent)) continue;
-            if (one != null) return null;
-            one = a.agent;
-        }
-        return one;
+        return null;
     }
 
     /**
@@ -66,6 +63,7 @@ final class SetupState {
 
     /** The agent's own models can run chats: it's signed in with its plan, or (Claude Code) with a token. */
     static boolean ownModels(Context c, String agent) {
+        if (Account.GEMINI.equals(agent)) return true;
         return signedIn(c, agent) && (Prefs.agentPlan(c, agent) || Prefs.agentToken(c, agent));
     }
 
@@ -81,8 +79,9 @@ final class SetupState {
         return -1;
     }
 
-    /** Chats can run once the service is on and the default agent is installed and signed in. */
+    /** Chats can run once the default agent is ready (native backends run directly without AccessibilityService). */
     boolean canRun() {
+        if (Account.isNative(backend)) return done[2];
         return done[0] && done[2] && BuddyService.get() != null;
     }
 

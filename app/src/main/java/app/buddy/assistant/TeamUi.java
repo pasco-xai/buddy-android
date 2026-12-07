@@ -735,6 +735,10 @@ final class TeamUi {
         card.addView(nm, full());
         card.addView(text(a, a.getString(R.string.team_agent), 11, MUTED));
         final List<String[]> agents = new ArrayList<>();
+        agents.add(new String[]{Account.GEMINI, Account.nameOf(Account.GEMINI)});
+        if (Account.OPENAI_COMPAT.equals(agent) || OpenAiCompatClient.hasConfigured(a)) {
+            agents.add(new String[]{Account.OPENAI_COMPAT, Account.nameOf(Account.OPENAI_COMPAT)});
+        }
         for (Account acc : Account.ALL) if (acc.agent.equals(agent) || SetupState.signedIn(a, acc.agent)) agents.add(new String[]{acc.agent, acc.name()});
         card.addView(picker(a, Account.nameOf(agent), agents, onAgent), full());
         TextView ml = text(a, a.getString(R.string.chat_model), 11, MUTED);

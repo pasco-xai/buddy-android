@@ -107,7 +107,10 @@ public class OnboardingActivity extends Screen implements Account.Listener {
 
     @Override
     public void onBackPressed() {
-        if (step > WELCOME) {
+        if (step == TRY && Account.isNative(Prefs.agents(this))) {
+            noAutoAdvance = true;
+            go(BRAIN);
+        } else if (step > WELCOME) {
             noAutoAdvance = true;
             go(step - 1);
         } else {
@@ -139,6 +142,7 @@ public class OnboardingActivity extends Screen implements Account.Listener {
 
     static String[] wanted(Context c) {
         String a = Prefs.agents(c);
+        if (Account.isNative(a)) return new String[0];
         if ("both".equals(a)) return new String[]{"claude", "codex"};
         return new String[]{Account.known(a) ? a : "claude"};
     }
@@ -173,7 +177,10 @@ public class OnboardingActivity extends Screen implements Account.Listener {
     private void render() {
         body.removeAllViews();
         bottom.removeAllViews();
-        progress.setText(step == WELCOME ? "" : getString(R.string.onboarding_progress, step, LAST));
+        boolean nativeMode = Account.isNative(Prefs.agents(this));
+        progress.setText(step == WELCOME ? ""
+                : nativeMode ? (step == TRY ? 2 : 1) + " / 2"
+                : getString(R.string.onboarding_progress, step, LAST));
         boolean ok = done(this, step);
         switch (step) {
             case WELCOME:
@@ -278,6 +285,8 @@ public class OnboardingActivity extends Screen implements Account.Listener {
         header(R.drawable.ms_forum, getString(R.string.onboarding_brain_title), getString(R.string.onboarding_brain_text), false);
         String cur = Prefs.agents(this);
         String[][] opts = {
+                {"gemini", getString(R.string.agent_gemini), getString(R.string.onboarding_brain_gemini)},
+                {"openai", getString(R.string.agent_openai_compat), getString(R.string.onboarding_brain_openai)},
                 {"claude", "Claude Code", getString(R.string.onboarding_brain_claude)},
                 {"codex", "Codex", getString(R.string.onboarding_brain_codex)},
                 {"opencode", "OpenCode", getString(R.string.onboarding_brain_opencode)},
@@ -318,6 +327,14 @@ public class OnboardingActivity extends Screen implements Account.Listener {
             t.setPaddingRelative(dp(this, 14), 0, dp(this, 8), 0);
             LinearLayout tr = row(this);
             tr.addView(title(this, o[1], 16));
+            if (Account.isNative(o[0])) {
+                TextView tag = monoText(this, getString(R.string.agent_native_badge), 11, OK);
+                tag.setPaddingRelative(dp(this, 6), dp(this, 1), dp(this, 6), dp(this, 1));
+                tag.setBackground(rounded(this, Theme.withAlpha(OK, 0x22), 6));
+                LinearLayout.LayoutParams tp = wrap();
+                tp.setMarginStart(dp(this, 8));
+                tr.addView(tag, tp);
+            }
             if ("claude".equals(o[0])) {
                 TextView tag = monoText(this, getString(R.string.onboarding_recommended), 11, ACCENT_TEXT);
                 tag.setPaddingRelative(dp(this, 6), dp(this, 1), dp(this, 6), dp(this, 1));
@@ -326,7 +343,7 @@ public class OnboardingActivity extends Screen implements Account.Listener {
                 tp.setMarginStart(dp(this, 8));
                 tr.addView(tag, tp);
             }
-            if (Account.known(o[0]) && Account.of(o[0]).freeTier()) {
+            if (!Account.isNative(o[0]) && Account.known(o[0]) && Account.of(o[0]).freeTier()) {
                 LinearLayout.LayoutParams tp = wrap();
                 tp.setMarginStart(dp(this, 8));
                 tr.addView(freeTag(this), tp);
@@ -345,7 +362,17 @@ public class OnboardingActivity extends Screen implements Account.Listener {
             p.topMargin = dp(this, 10);
             body.addView(r, p);
         }
-        primary(getString(R.string.onboarding_continue), v -> go(ACCESS));
+        primary(getString(R.string.onboarding_continue), v -> {
+            String picked = Prefs.agents(this);
+            if (Account.GEMINI.equals(picked)) {
+                go(TRY);
+            } else if (Account.OPENAI_COMPAT.equals(picked)) {
+                if (OpenAiCompatClient.hasConfigured(this)) go(TRY);
+                else OpenAiCompatSheet.show(this, ep -> { if (ep != null) go(TRY); });
+            } else {
+                go(ACCESS);
+            }
+        });
     }
 
     private void agents(boolean ok) {
@@ -517,7 +544,8 @@ public class OnboardingActivity extends Screen implements Account.Listener {
         primary(getString(R.string.onboarding_try_now), v -> {
             Prefs.setOnboarded(this, true);
             ChatHub hub = ChatHub.get(this);
-            Sessions.Session s = hub.create(Prefs.backend(this));
+            String backend = Prefs.backend(this);
+            Sessions.Session s = hub.create(backend, true, !Account.isNative(backend) && Prefs.devMode(this));
             hub.select(s);
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
             startActivity(new Intent(this, ChatActivity.class).putExtra("id", s.id)

@@ -27,7 +27,7 @@ final class Sessions {
 
     static final class Msg {
         final Bubble.Kind kind;
-        final String text;
+        String text;
         /** Attachment ids (see Attachments); empty for most messages. */
         final List<String> files;
         /** Files in the chat's Linux tools this message is about (their paths there): chips, like attachments. */

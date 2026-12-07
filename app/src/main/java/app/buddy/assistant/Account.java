@@ -46,26 +46,36 @@ final class Account {
     static final Account MUSE = new Account("muse");
     static final Account[] ALL = {CLAUDE, CODEX, OPENCODE, AGY, GROK, COPILOT, PI, VIBE, MUSE};
 
+    /** In-app native backends that run directly via Firebase AI Logic or HTTP without Linux proot. */
+    static final String GEMINI = "gemini";
+    static final String OPENAI_COMPAT = "openai";
+
+    static boolean isNative(String agent) {
+        return GEMINI.equals(agent) || OPENAI_COMPAT.equals(agent);
+    }
+
     static Account of(String agent) {
         return "codex".equals(agent) ? CODEX : "opencode".equals(agent) ? OPENCODE : "agy".equals(agent) ? AGY
                 : "grok".equals(agent) ? GROK : "copilot".equals(agent) ? COPILOT : "pi".equals(agent) ? PI
                 : "vibe".equals(agent) ? VIBE : "muse".equals(agent) ? MUSE : CLAUDE;
     }
 
-    /** Is this one of Buddy's agents ("claude", "codex", "opencode", "agy", "grok", "copilot", "pi", "vibe" or "muse")? */
+    /** Is this one of Buddy's agents (native or Linux)? */
     static boolean known(String agent) {
-        return of(agent).agent.equals(agent);
+        return isNative(agent) || of(agent).agent.equals(agent);
     }
 
-    /** The agent's display name: "Claude Code", "Codex", "OpenCode", "Antigravity", "Grok", "Copilot", "Pi",
-     *  "Mistral Vibe" or "Muse Code". */
+    /** The agent's display name. */
     static String nameOf(String agent) {
+        if (GEMINI.equals(agent)) return BuddyApp.str(R.string.agent_gemini);
+        if (OPENAI_COMPAT.equals(agent)) return OpenAiCompatClient.activeDisplayName();
         return of(agent).name();
     }
 
-    /** Its command-line name, shown in mono labels: "claude-code", "codex", "opencode", "agy", "grok", "copilot", "pi",
-     *  "vibe" or "muse". */
+    /** Its short technical identifier, shown in mono labels. */
     static String cliOf(String agent) {
+        if (GEMINI.equals(agent)) return "gemini";
+        if (OPENAI_COMPAT.equals(agent)) return "openai-compat";
         return "codex".equals(agent) ? "codex" : "opencode".equals(agent) ? "opencode" : "agy".equals(agent) ? "agy"
                 : "grok".equals(agent) ? "grok" : "copilot".equals(agent) ? "copilot" : "pi".equals(agent) ? "pi"
                 : "vibe".equals(agent) ? "vibe" : "muse".equals(agent) ? "muse" : "claude-code";

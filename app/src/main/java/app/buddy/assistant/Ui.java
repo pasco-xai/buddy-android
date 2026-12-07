@@ -371,6 +371,8 @@ final class Ui {
     /** Each agent's own color (as text on BG/CARD): Claude Code clay, Codex blue, OpenCode green, Antigravity violet,
      *  Grok grey, Copilot teal, Pi amber, Mistral Vibe orange, Muse Code blue. */
     static int agentColor(String backend) {
+        if (Account.GEMINI.equals(backend)) return DARK ? 0xFF72A7FF : 0xFF1A73E8;
+        if (Account.OPENAI_COMPAT.equals(backend)) return DARK ? 0xFF52D1A2 : 0xFF0E8A6D;
         if ("vibe".equals(backend)) return DARK ? 0xFFFF9D66 : 0xFFB8470A;
         if ("muse".equals(backend)) return DARK ? 0xFF8DB8FF : 0xFF1F5FD1;
         if ("codex".equals(backend)) return DARK ? 0xFF9DB3FF : 0xFF3C5FCC;
@@ -382,10 +384,11 @@ final class Ui {
         return DARK ? 0xFFE89A7C : 0xFFB4532F;
     }
 
-    /** 40×40 tile with "CC" (Claude Code), "CX" (Codex), "OC" (OpenCode), "AG" (Antigravity), "GK" (Grok), "CP"
-     *  (Copilot), "PI" (Pi), "MV" (Mistral Vibe) or "MU" (Muse Code), in the agent's color. */
+    /** 40×40 tile with short agent code in the agent's color. */
     static TextView agentTile(Context c, String backend) {
-        TextView t = text(c, "codex".equals(backend) ? "CX" : "opencode".equals(backend) ? "OC"
+        TextView t = text(c, Account.GEMINI.equals(backend) ? "GM"
+                : Account.OPENAI_COMPAT.equals(backend) ? "AI"
+                : "codex".equals(backend) ? "CX" : "opencode".equals(backend) ? "OC"
                 : "agy".equals(backend) ? "AG" : "grok".equals(backend) ? "GK" : "copilot".equals(backend) ? "CP"
                 : "pi".equals(backend) ? "PI" : "vibe".equals(backend) ? "MV" : "muse".equals(backend) ? "MU" : "CC",
                 13, agentColor(backend));
@@ -759,9 +762,11 @@ final class Ui {
         info.setPaddingRelative(0, dp(a, 4), 0, dp(a, 8));
         c.addView(info);
         final Dialog[] d = new Dialog[1];
-        for (Account acc : Account.ALL) {
-            final String agent = acc.agent;
-            if (!SetupState.signedIn(a, agent)) continue;
+        java.util.List<String> list = new java.util.ArrayList<>();
+        list.add(Account.GEMINI);
+        if (SetupState.signedIn(a, Account.OPENAI_COMPAT)) list.add(Account.OPENAI_COMPAT);
+        for (Account acc : Account.ALL) if (SetupState.signedIn(a, acc.agent)) list.add(acc.agent);
+        for (final String agent : list) {
             LinearLayout r = row(a);
             r.setGravity(Gravity.CENTER_VERTICAL);
             r.setPaddingRelative(0, dp(a, 8), 0, dp(a, 8));
@@ -860,6 +865,18 @@ final class Ui {
         TextView h = title(a, a.getString(R.string.chat_model_title, Account.nameOf(backend)), 18);
         h.setPaddingRelative(0, 0, 0, dp(a, 8));
         c.addView(h);
+        if (Account.OPENAI_COMPAT.equals(backend)) {
+            Button cfg = button(a, a.getString(R.string.openai_compat_manage), false);
+            cfg.setOnClickListener(v -> {
+                if (d[0] != null) d[0].dismiss();
+                OpenAiCompatSheet.show(a, ep -> {
+                    if (ep != null) l.onPick("");
+                });
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(a, 44));
+            cp.bottomMargin = dp(a, 8);
+            c.addView(cfg, cp);
+        }
         boolean known = false;
         java.util.List<String[]> options = Models.options(backend, services);
         java.util.List<Object[]> found = new java.util.ArrayList<>();

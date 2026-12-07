@@ -340,7 +340,6 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
     private void setupSection() {
         boolean a11y = SetupState.accessibilityEnabled(this);
         String backend = Prefs.backend(this);
-        Account acc = Account.of(backend);
         Step[] steps = new Step[5];
 
         String a11yText = getString(R.string.setup_step_a11y_body);
@@ -352,85 +351,92 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
                 a11y || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ? null : getString(R.string.setup_app_info),
                 v -> openAppInfo(getPackageName()));
 
-        boolean installed = SetupState.installed(this, backend);
-        boolean signed = SetupState.signedIn(this, backend);
-        String signText = acc.opencode()
-                ? getString(signed ? R.string.setup_step_signin_opencode_done : R.string.setup_step_signin_opencode)
-                : signed ? (acc.email.isEmpty() ? getString(R.string.setup_step_signin_done)
-                : getString(R.string.setup_step_signin_done_email, acc.email))
-                : getString(acc.claude() ? R.string.setup_step_signin_claude : acc.grok() ? R.string.setup_step_signin_grok
-                : acc.copilot() ? R.string.setup_step_signin_copilot : acc.pi() ? R.string.setup_step_signin_pi
-                : acc.vibe() ? R.string.setup_step_signin_vibe : acc.muse() ? R.string.setup_step_signin_muse
-                : R.string.setup_step_signin_codex);
-        // Claude Code, Codex and Pi also run on a service saved in Buddy
-        // a saved one this agent can't use: say so, and offer the agent that can
-        Providers.P misfit = !signed && (acc.claude() || "codex".equals(backend)) ? Providers.mismatch(backend) : null;
-        java.util.List<String> keyAgents = new java.util.ArrayList<>();
-        if (misfit != null) {
-            java.util.List<String> keys = new java.util.ArrayList<>(), fit = new java.util.ArrayList<>();
-            for (Providers.P k : Providers.all()) if (!OnPhone.ID.equals(k.id)) keys.add(k.name);
-            for (Account a : Account.ALL) {
-                if (!Providers.forAgent(a.agent).isEmpty()) {
-                    keyAgents.add(a.agent);
-                    fit.add(a.name());
+        if (Account.isNative(backend)) {
+            boolean isOpenAi = Account.OPENAI_COMPAT.equals(backend);
+            boolean epReady = !isOpenAi || OpenAiCompatClient.hasConfigured(this);
+            steps[1] = step(Account.nameOf(backend),
+                    getString(isOpenAi ? R.string.conn_openai_compat_sub : R.string.conn_gemini_native_sub),
+                    Boolean.TRUE, null, null, null, null);
+            steps[2] = step(getString(isOpenAi ? R.string.openai_compat_sheet_title : R.string.setup_step_signin_title),
+                    getString(isOpenAi ? (epReady ? R.string.openai_compat_connected : R.string.openai_compat_not_configured)
+                            : R.string.agent_gemini_tagline),
+                    epReady, isOpenAi ? getString(epReady ? R.string.openai_compat_edit : R.string.openai_compat_add) : null,
+                    isOpenAi ? v -> OpenAiCompatSheet.show(this, ep -> render()) : null, null, null);
+        } else {
+            Account acc = Account.of(backend);
+            boolean installed = SetupState.installed(this, backend);
+            boolean signed = SetupState.signedIn(this, backend);
+            String signText = acc.opencode()
+                    ? getString(signed ? R.string.setup_step_signin_opencode_done : R.string.setup_step_signin_opencode)
+                    : signed ? (acc.email.isEmpty() ? getString(R.string.setup_step_signin_done)
+                    : getString(R.string.setup_step_signin_done_email, acc.email))
+                    : getString(acc.claude() ? R.string.setup_step_signin_claude : acc.grok() ? R.string.setup_step_signin_grok
+                    : acc.copilot() ? R.string.setup_step_signin_copilot : acc.pi() ? R.string.setup_step_signin_pi
+                    : acc.vibe() ? R.string.setup_step_signin_vibe : acc.muse() ? R.string.setup_step_signin_muse
+                    : R.string.setup_step_signin_codex);
+            Providers.P misfit = !signed && (acc.claude() || "codex".equals(backend)) ? Providers.mismatch(backend) : null;
+            java.util.List<String> keyAgents = new java.util.ArrayList<>();
+            if (misfit != null) {
+                java.util.List<String> keys = new java.util.ArrayList<>(), fit = new java.util.ArrayList<>();
+                for (Providers.P k : Providers.all()) if (!OnPhone.ID.equals(k.id)) keys.add(k.name);
+                for (Account a : Account.ALL) {
+                    if (!Providers.forAgent(a.agent).isEmpty()) {
+                        keyAgents.add(a.agent);
+                        fit.add(a.name());
+                    }
                 }
+                signText += "\n\n" + getString(R.string.setup_step_signin_key_mismatch, acc.name(),
+                        android.text.TextUtils.join(", ", keys), android.text.TextUtils.join(", ", fit));
+            } else if (!signed && (acc.claude() || "codex".equals(backend) || acc.pi())) {
+                signText += "\n\n" + getString(R.string.setup_step_signin_api_key);
             }
-            signText += "\n\n" + getString(R.string.setup_step_signin_key_mismatch, acc.name(),
-                    android.text.TextUtils.join(", ", keys), android.text.TextUtils.join(", ", fit));
-        } else if (!signed && (acc.claude() || "codex".equals(backend) || acc.pi())) {
-            signText += "\n\n" + getString(R.string.setup_step_signin_api_key);
-        }
-        // the default agent isn't signed in, but others are: making one of them the default is enough
-        java.util.List<String> ready = new java.util.ArrayList<>();
-        for (Account a : Account.ALL) if (!a.agent.equals(backend) && SetupState.signedIn(this, a.agent)) ready.add(a.agent);
-        if (!signed && !ready.isEmpty() && misfit == null) {
-            java.util.List<String> names = new java.util.ArrayList<>();
-            for (String r : ready) names.add(Account.nameOf(r));
-            signText += "\n\n" + getString(R.string.setup_step_signin_others, acc.name(), android.text.TextUtils.join(", ", names));
-        }
-        // no key and no other agent ready: OpenCode's free models need no account at all
-        boolean offerFree = !signed && misfit == null && ready.isEmpty() && !acc.opencode();
-        if (offerFree) signText += "\n\n" + getString(R.string.setup_step_signin_free);
-        // what can answer instead: the agents already ready, and those that can use the saved key
-        java.util.List<String> choices = new java.util.ArrayList<>(signed ? new java.util.ArrayList<String>() : ready);
-        for (String a : keyAgents) if (!choices.contains(a)) choices.add(a);
-        if (offerFree) choices.add("opencode");
-        steps[2] = step(getString(R.string.setup_step_signin_title), signText,
-                installed ? signed : null, installed && !signed ? getString(R.string.setup_sign_in) : null,
-                v -> openAgent(backend),
-                choices.isEmpty() ? null : choices.size() == 1 ? getString(R.string.setup_use_agent, Account.nameOf(choices.get(0)))
-                        : getString(R.string.setup_switch_default),
-                v -> {
-                    if (choices.size() == 1) useInstead(choices.get(0), misfit);
-                    else switchDefaultSheet(choices, misfit);
-                });
+            java.util.List<String> ready = new java.util.ArrayList<>();
+            for (Account a : Account.ALL) if (!a.agent.equals(backend) && SetupState.signedIn(this, a.agent)) ready.add(a.agent);
+            if (!signed && !ready.isEmpty() && misfit == null) {
+                java.util.List<String> names = new java.util.ArrayList<>();
+                for (String r : ready) names.add(Account.nameOf(r));
+                signText += "\n\n" + getString(R.string.setup_step_signin_others, acc.name(), android.text.TextUtils.join(", ", names));
+            }
+            boolean offerFree = !signed && misfit == null && ready.isEmpty() && !acc.opencode();
+            if (offerFree) signText += "\n\n" + getString(R.string.setup_step_signin_free);
+            java.util.List<String> choices = new java.util.ArrayList<>(signed ? new java.util.ArrayList<String>() : ready);
+            for (String a : keyAgents) if (!choices.contains(a)) choices.add(a);
+            if (offerFree) choices.add("opencode");
+            steps[2] = step(getString(R.string.setup_step_signin_title), signText,
+                    installed ? signed : null, installed && !signed ? getString(R.string.setup_sign_in) : null,
+                    v -> openAgent(backend),
+                    choices.isEmpty() ? null : choices.size() == 1 ? getString(R.string.setup_use_agent, Account.nameOf(choices.get(0)))
+                            : getString(R.string.setup_switch_default),
+                    v -> {
+                        if (choices.size() == 1) useInstead(choices.get(0), misfit);
+                        else switchDefaultSheet(choices, misfit);
+                    });
 
-        // a saved key or server the default agent can't use: say so already here, with the agent that can, so nobody
-        // installs an agent they then can't use with it
-        String installText = installed ? getString(R.string.setup_step_install_done, acc.name())
-                : acc.step == Account.Step.INSTALLING ? acc.detail
-                : Ui.downloadNote(this, getString(acc.claude() ? R.string.setup_step_install_claude : acc.opencode()
-                ? R.string.setup_step_install_opencode : acc.grok() ? R.string.setup_step_install_grok
-                : acc.copilot() ? R.string.setup_step_install_copilot : acc.pi() ? R.string.setup_step_install_pi
-                : acc.vibe() ? R.string.setup_step_install_vibe : acc.muse() ? R.string.setup_step_install_muse
-                : R.string.setup_step_install_codex, acc.name()));
-        boolean offerOther = !installed && misfit != null && !keyAgents.isEmpty() && acc.step != Account.Step.INSTALLING;
-        if (offerOther) {
-            java.util.List<String> keys = new java.util.ArrayList<>(), fit = new java.util.ArrayList<>();
-            for (Providers.P k : Providers.all()) if (!OnPhone.ID.equals(k.id)) keys.add(k.name);
-            for (String a : keyAgents) fit.add(Account.nameOf(a));
-            installText += "\n\n" + getString(R.string.setup_step_signin_key_mismatch, acc.name(),
-                    android.text.TextUtils.join(", ", keys), android.text.TextUtils.join(", ", fit));
+            String installText = installed ? getString(R.string.setup_step_install_done, acc.name())
+                    : acc.step == Account.Step.INSTALLING ? acc.detail
+                    : Ui.downloadNote(this, getString(acc.claude() ? R.string.setup_step_install_claude : acc.opencode()
+                    ? R.string.setup_step_install_opencode : acc.grok() ? R.string.setup_step_install_grok
+                    : acc.copilot() ? R.string.setup_step_install_copilot : acc.pi() ? R.string.setup_step_install_pi
+                    : acc.vibe() ? R.string.setup_step_install_vibe : acc.muse() ? R.string.setup_step_install_muse
+                    : R.string.setup_step_install_codex, acc.name()));
+            boolean offerOther = !installed && misfit != null && !keyAgents.isEmpty() && acc.step != Account.Step.INSTALLING;
+            if (offerOther) {
+                java.util.List<String> keys = new java.util.ArrayList<>(), fit = new java.util.ArrayList<>();
+                for (Providers.P k : Providers.all()) if (!OnPhone.ID.equals(k.id)) keys.add(k.name);
+                for (String a : keyAgents) fit.add(Account.nameOf(a));
+                installText += "\n\n" + getString(R.string.setup_step_signin_key_mismatch, acc.name(),
+                        android.text.TextUtils.join(", ", keys), android.text.TextUtils.join(", ", fit));
+            }
+            steps[1] = step(getString(R.string.setup_step_install_title, acc.name()), installText,
+                    installed, installed || acc.step == Account.Step.INSTALLING ? null : getString(R.string.setup_install),
+                    v -> openAgent(backend),
+                    !offerOther ? null : keyAgents.size() == 1 ? getString(R.string.setup_use_agent, Account.nameOf(keyAgents.get(0)))
+                            : getString(R.string.setup_switch_default),
+                    v -> {
+                        if (keyAgents.size() == 1) useInstead(keyAgents.get(0), misfit);
+                        else switchDefaultSheet(keyAgents, misfit);
+                    });
         }
-        steps[1] = step(getString(R.string.setup_step_install_title, acc.name()), installText,
-                installed, installed || acc.step == Account.Step.INSTALLING ? null : getString(R.string.setup_install),
-                v -> openAgent(backend),
-                !offerOther ? null : keyAgents.size() == 1 ? getString(R.string.setup_use_agent, Account.nameOf(keyAgents.get(0)))
-                        : getString(R.string.setup_switch_default),
-                v -> {
-                    if (keyAgents.size() == 1) useInstead(keyAgents.get(0), misfit);
-                    else switchDefaultSheet(keyAgents, misfit);
-                });
 
         boolean buddyBg = SetupState.batteryOk(this);
         steps[3] = step(getString(R.string.setup_step_background_title), getString(buddyBg
@@ -441,7 +447,8 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
 
         boolean replied = Prefs.hadReply(this);
         steps[4] = step(getString(R.string.setup_step_try_title), getString(replied ? R.string.setup_step_try_done
-                        : a11y && signed ? R.string.setup_step_try_body : R.string.setup_step_try_wait),
+                        : (a11y || Account.isNative(backend)) && SetupState.signedIn(this, backend)
+                        ? R.string.setup_step_try_body : R.string.setup_step_try_wait),
                 replied ? Boolean.TRUE : null, null, null, null, null);
         setupCard(steps);
 
@@ -612,6 +619,8 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
         more.addView(divider(), lineParams());
         // what a chat on Default uses, per agent (issue #20)
         int set = 0;
+        if (!Models.agentDefault(Account.GEMINI).isEmpty()) set++;
+        if (!Models.agentDefault(Account.OPENAI_COMPAT).isEmpty()) set++;
         for (Account one : Account.ALL) if (!Models.agentDefault(one.agent).isEmpty()) set++;
         more.addView(valueRow(getString(R.string.api_keys_defaults), set == 0 ? getString(R.string.api_keys_own_default)
                 : getResources().getQuantityString(R.plurals.agents_defaults_set, set, set), v -> defaultsSheet(this)), full());
@@ -623,6 +632,11 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
 
     /** "On your Claude plan": what the default agent's chats run on, "" when its model line says it already. */
     private String runsOn(String agent, String model) {
+        if (Account.GEMINI.equals(agent)) return getString(R.string.agents_on_gemini);
+        if (Account.OPENAI_COMPAT.equals(agent)) {
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.resolveEndpoint(this, model);
+            return ep == null ? "" : getString(R.string.agents_on_openai, ep.name + " · " + OpenAiCompatClient.hostLabel(ep.baseUrl));
+        }
         if (Providers.of(model) != null) return ""; // "… via OpenRouter"
         Account a = Account.of(agent);
         switch (agent) {
@@ -681,6 +695,68 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
         h.setPaddingRelative(0, 0, 0, dp(this, 8));
         c.addView(h);
         final Dialog[] d = new Dialog[1];
+        {
+            LinearLayout gr = row(this);
+            gr.setGravity(Gravity.CENTER_VERTICAL);
+            gr.setPaddingRelative(dp(this, 4), dp(this, 10), dp(this, 4), dp(this, 10));
+            gr.setBackgroundResource(ripple(this, false));
+            gr.addView(agentTile(this, Account.GEMINI));
+            LinearLayout gt = column(this);
+            gt.setPaddingRelative(dp(this, 14), 0, 0, 0);
+            LinearLayout nm = row(this);
+            nm.setGravity(Gravity.CENTER_VERTICAL);
+            nm.addView(title(this, getString(R.string.agent_gemini), 15));
+            TextView nBadge = monoText(this, getString(R.string.agent_native_badge), 11, OK);
+            nBadge.setPaddingRelative(dp(this, 6), dp(this, 1), dp(this, 6), dp(this, 1));
+            nBadge.setBackground(rounded(this, Theme.withAlpha(OK, 0x22), 6));
+            LinearLayout.LayoutParams bp = wrap();
+            bp.setMarginStart(dp(this, 8));
+            nm.addView(nBadge, bp);
+            gt.addView(nm);
+            gt.addView(text(this, getString(R.string.agent_gemini_tagline), 13, MUTED));
+            gr.addView(gt, weight1());
+            if (Account.GEMINI.equals(Prefs.backend(this))) gr.addView(icon(this, R.drawable.ms_check, ACCENT, 22));
+            gr.setOnClickListener(v -> {
+                d[0].dismiss();
+                Prefs.setBackend(this, Account.GEMINI);
+                render();
+                pickDefault(this, Account.GEMINI, this::render);
+            });
+            c.addView(gr, full());
+
+            boolean oaReady = OpenAiCompatClient.hasConfigured(this);
+            LinearLayout or = row(this);
+            or.setGravity(Gravity.CENTER_VERTICAL);
+            or.setPaddingRelative(dp(this, 4), dp(this, 10), dp(this, 4), dp(this, 10));
+            or.setBackgroundResource(ripple(this, false));
+            or.addView(agentTile(this, Account.OPENAI_COMPAT));
+            LinearLayout ot = column(this);
+            ot.setPaddingRelative(dp(this, 14), 0, 0, 0);
+            ot.addView(title(this, OpenAiCompatClient.activeDisplayName(), 15));
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.active(this);
+            ot.addView(text(this, oaReady && ep != null
+                    ? ep.model + " · " + OpenAiCompatClient.hostLabel(ep.baseUrl)
+                    : getString(R.string.agent_openai_compat_tagline), 13, MUTED));
+            or.addView(ot, weight1());
+            if (Account.OPENAI_COMPAT.equals(Prefs.backend(this))) or.addView(icon(this, R.drawable.ms_check, ACCENT, 22));
+            if (!oaReady) or.setAlpha(0.75f);
+            or.setOnClickListener(v -> {
+                d[0].dismiss();
+                if (!oaReady) {
+                    OpenAiCompatSheet.show(this, saved -> {
+                        if (saved != null) {
+                            Prefs.setBackend(this, Account.OPENAI_COMPAT);
+                            render();
+                        }
+                    });
+                    return;
+                }
+                Prefs.setBackend(this, Account.OPENAI_COMPAT);
+                render();
+                pickDefault(this, Account.OPENAI_COMPAT, this::render);
+            });
+            c.addView(or, full());
+        }
         java.util.Set<String> off = notReady();
         for (int pass = 0; pass < 2; pass++) {
             for (Account a : Account.ALL) {
@@ -730,6 +806,15 @@ public class SetupActivity extends Screen implements Account.Listener, RemoteSes
      */
     private List<Object[]> connected() {
         List<Object[]> out = new ArrayList<>();
+        out.add(new Object[]{agentTile(this, Account.GEMINI), getString(R.string.agent_gemini),
+                getString(R.string.agents_on_gemini), getString(R.string.conn_ready), OK, "",
+                (View.OnClickListener) v -> pickDefault(this, Account.GEMINI, this::render)});
+        for (OpenAiCompatClient.Endpoint ep : OpenAiCompatClient.all(this)) {
+            out.add(new Object[]{agentTile(this, Account.OPENAI_COMPAT), ep.name,
+                    ep.model + " · " + OpenAiCompatClient.hostLabel(ep.baseUrl),
+                    getString(R.string.conn_ready), OK, "",
+                    (View.OnClickListener) v -> OpenAiCompatSheet.show(this, ep, saved -> render())});
+        }
         String signedIn = getString(R.string.conn_status_signed_in), freeOrPlan = getString(R.string.agents_cost_free_or_plan);
         if (SetupState.ownModels(this, "claude")) out.add(plan("claude", getString(R.string.agents_claude_plan), signedIn,
                 getString(R.string.agents_cost_subscription)));

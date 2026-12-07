@@ -17,6 +17,9 @@ final class ChatHub {
         void onChatsChanged();
 
         void onMessage(Sessions.Session ses, Sessions.Msg msg);
+
+        default void onStream(Sessions.Session ses, Sessions.Msg msg) {
+        }
     }
 
     private static final long NO_RESPONSE_MS = 30000;
@@ -319,8 +322,10 @@ final class ChatHub {
         // files sent to Linux tools stay if the chat says so (not an incognito one's: it leaves nothing behind)
         if (s.keepFiles && !s.incognito && s.parent.isEmpty() && Linux.installed(app)) LinuxFiles.keepAfterChat(app, s.id);
         try {
-            if (forgetAll) forget(s.id);
-            else Helper.run(app, "delete", s.id);
+            if (Linux.installed(app) && !Account.isNative(s.backend)) {
+                if (forgetAll) forget(s.id);
+                else Helper.run(app, "delete", s.id);
+            }
         } catch (Exception ignored) {
         }
         viewing.remove(s);
@@ -693,13 +698,18 @@ final class ChatHub {
         }
         boolean hasFiles = files != null && !files.isEmpty();
         if (text.isEmpty() && !hasFiles && sendingLinux == null) return null;
+        final boolean nativeBackend = Account.isNative(ses.backend);
         // the phone tools live in Buddy's accessibility service: without it the agent can't reach them and its run
         // ends a few seconds in, which looked like Buddy's Linux had failed. Said as what it is (issue #54).
         // (before Auto picks a route: a message refused here must not move the chat to another agent)
-        if (BuddyService.get() == null) {
+        if (!nativeBackend && BuddyService.get() == null) {
             BuddyService.restoreAccess(app); // dropped by Android: back on for the next message, where Buddy may
             return app.getString(SetupState.accessibilityEnabled(app) ? R.string.hub_accessibility_dead
                     : R.string.hub_accessibility_off);
+        }
+        if (Account.OPENAI_COMPAT.equals(ses.backend)
+                && OpenAiCompatClient.resolveEndpoint(app, Models.effective(ses)) == null) {
+            return app.getString(R.string.openai_compat_not_configured);
         }
         // a chat set to Auto (issue #32): the user's message goes to the first free route not at its limit
         final boolean auto = userSend && !scheduled && !rule && !sendingOwn && Auto.applies(app, ses);
@@ -776,22 +786,26 @@ final class ChatHub {
         }
         // a new chat gets a folder of its own with its first message, named after it: until now every chat without a
         // project worked in the one shared workspace, where one chat's files got in another's way
-        if (!rule) settleOwn(ses, text, files);
+        if (!rule && !nativeBackend) settleOwn(ses, text, files);
+        else if (nativeBackend && ses.wantsOwn) ses.wantsOwn = false;
         BuddyService svc = BuddyService.get();
         // only the user's own message lifts a Stop: a queued rule run must not undo it
         if (svc != null && prompt == null) svc.allowControl();
         if (!sendingOwn) ses.carriedOn = 0; // (the user's word: the leader may carry on by itself again)
+        final List<Sessions.Msg> historySnapshot = nativeBackend ? new ArrayList<>(ses.messages) : null;
         final int[] run = {-1}; // this run's id, once it has started
-        try {
-            // a rule's run works for someone else's message: no shell, files or web, even with Linux tools on
-            Helper.runFor(app, ses.id, code -> main.postDelayed(() -> helperGone(ses, run[0], code), HELPER_GONE_MS),
-                    "ask", ses.id, ses.backend, rule ? "rule" : devArg(ses), forAgent,
-                    model(ses), hasFiles ? android.text.TextUtils.join(",", files) : "", ses.effort, fresh ? "fresh" : "",
-                    Lite.on(ses) ? "lite" : "", ses.folder);
-        } catch (Exception e) {
-            heardNow.clear();
-            autoRestore(ses, before); // (refused: the chat stays on the agent it was on)
-            return e.getMessage();
+        if (!nativeBackend) {
+            try {
+                // a rule's run works for someone else's message: no shell, files or web, even with Linux tools on
+                Helper.runFor(app, ses.id, code -> main.postDelayed(() -> helperGone(ses, run[0], code), HELPER_GONE_MS),
+                        "ask", ses.id, ses.backend, rule ? "rule" : devArg(ses), forAgent,
+                        model(ses), hasFiles ? android.text.TextUtils.join(",", files) : "", ses.effort, fresh ? "fresh" : "",
+                        Lite.on(ses) ? "lite" : "", ses.folder);
+            } catch (Exception e) {
+                heardNow.clear();
+                autoRestore(ses, before); // (refused: the chat stays on the agent it was on)
+                return e.getMessage();
+            }
         }
         for (Sessions.Msg m : heardNow) m.heard = true; // (the leader has them now)
         heardNow.clear();
@@ -827,7 +841,11 @@ final class ChatHub {
         ses.status = app.getString(R.string.hub_thinking);
         changed();
         run[0] = ses.runId;
-        watch(ses);
+        if (nativeBackend) {
+            sendNative(ses, historySnapshot, forAgent, files, ses.runId);
+        } else {
+            watch(ses);
+        }
         return null;
     }
 
@@ -946,6 +964,9 @@ final class ChatHub {
             ses.handover = null;
             java.util.Set<String> switched = new java.util.HashSet<>();
             for (Account acc : Account.ALL) switched.add(app.getString(R.string.hub_agent_switched, acc.name()));
+            switched.add(app.getString(R.string.hub_agent_switched, Account.nameOf(Account.GEMINI)));
+            switched.add(app.getString(R.string.hub_agent_switched, app.getString(R.string.agent_openai_compat)));
+            switched.add(app.getString(R.string.hub_agent_switched, Account.nameOf(Account.OPENAI_COMPAT)));
             for (int i = ses.messages.size() - 1; i >= 0 && ses.messages.get(i).kind == Bubble.Kind.NOTE; i--) {
                 // the lines that said it was switched (a file sent to Linux tools meanwhile keeps its line)
                 if (switched.contains(ses.messages.get(i).text)) ses.messages.remove(i);
@@ -1862,6 +1883,20 @@ final class ChatHub {
         if (!ses.running) return;
         BuddyService svc = BuddyService.get();
         if (svc != null) svc.stopPaused();
+        if (Account.isNative(ses.backend)) {
+            if (Account.GEMINI.equals(ses.backend)) GeminiClient.INSTANCE.cancel(ses.id);
+            else OpenAiCompatClient.cancel(ses.id);
+            ses.outcome = "stopped";
+            ses.running = false;
+            ses.status = "";
+            String stopped = app.getString(R.string.hub_stopped);
+            Sessions.Msg last = ses.messages.isEmpty() ? null : ses.messages.get(ses.messages.size() - 1);
+            if (last == null || !stopped.equals(last.text)) add(ses, Bubble.Kind.STEP, stopped);
+            runEnded(ses);
+            if (!ses.member.isEmpty()) Team.reported(this, ses);
+            changed();
+            return;
+        }
         try {
             Helper.run(app, "stop", ses.id);
             // set now: the run's own buddy_done can arrive before buddy_stopped, and must not send the notes
@@ -2186,16 +2221,20 @@ final class ChatHub {
     private void sendNoteAsMessage(Sessions.Session ses, String text) {
         final int[] run = {-1}; // this run's id, once it has started (as in send)
         boolean team = ses.team != null && ses.parent.isEmpty();
-        try {
-            Helper.runFor(app, ses.id, code -> main.postDelayed(() -> helperGone(ses, run[0], code), HELPER_GONE_MS),
-                    "ask", ses.id, ses.backend, devArg(ses),
-                    (team ? Team.brief(ses.team, ses) + Team.digest(ses, heardNow) : "")
-                            + "(Added while you were working; if it asks something, answer it:) " + text, model(ses), "", ses.effort,
-                    "", Lite.on(ses) ? "lite" : "", ses.folder); // (in its project folder, as its other runs)
-        } catch (Exception e) {
-            heardNow.clear();
-            add(ses, Bubble.Kind.ERROR, e.getMessage());
-            return;
+        final boolean nativeBackend = Account.isNative(ses.backend);
+        String forAgent = (team ? Team.brief(ses.team, ses) + Team.digest(ses, heardNow) : "")
+                + "(Added while you were working; if it asks something, answer it:) " + text;
+        final List<Sessions.Msg> historySnapshot = nativeBackend ? new ArrayList<>(ses.messages) : null;
+        if (!nativeBackend) {
+            try {
+                Helper.runFor(app, ses.id, code -> main.postDelayed(() -> helperGone(ses, run[0], code), HELPER_GONE_MS),
+                        "ask", ses.id, ses.backend, devArg(ses), forAgent, model(ses), "", ses.effort,
+                        "", Lite.on(ses) ? "lite" : "", ses.folder); // (in its project folder, as its other runs)
+            } catch (Exception e) {
+                heardNow.clear();
+                add(ses, Bubble.Kind.ERROR, e.getMessage());
+                return;
+            }
         }
         for (Sessions.Msg m : heardNow) m.heard = true;
         heardNow.clear();
@@ -2214,6 +2253,145 @@ final class ChatHub {
         startRun(ses);
         run[0] = ses.runId;
         ses.status = app.getString(R.string.hub_thinking);
+        changed();
+        if (nativeBackend) sendNative(ses, historySnapshot, forAgent, null, ses.runId);
+    }
+
+    /** Executes a native in-app run via GeminiClient (Firebase AI Logic) or OpenAiCompatClient (HTTP/SSE). */
+    private void sendNative(final Sessions.Session ses, final List<Sessions.Msg> history, final String prompt,
+                            final List<String> files, final int runId) {
+        final String modelSpec = Models.effective(ses);
+        final String effort = ses.effort == null ? "" : ses.effort;
+        final StringBuilder acc = new StringBuilder();
+        final Sessions.Msg[] streamMsg = {null};
+        final Runnable ensureStreamMsg = () -> {
+            if (streamMsg[0] != null) return;
+            sessions.add(ses, Bubble.Kind.BUDDY, "", null);
+            Sessions.Msg m = ses.messages.get(ses.messages.size() - 1);
+            if (ses.handover != null) ses.handover = null;
+            ses.reseed = false;
+            streamMsg[0] = m;
+            if (!viewing.contains(ses) && ses.parent.isEmpty()) ses.unread = true;
+            for (Listener l : new ArrayList<>(listeners)) l.onMessage(ses, m);
+        };
+        if (Account.GEMINI.equals(ses.backend)) {
+            GeminiClient.INSTANCE.send(app, ses.id, history, prompt,
+                    files == null ? java.util.Collections.emptyList() : files,
+                    modelSpec, effort, new GeminiClient.Callback() {
+                        @Override
+                        public void onDelta(String chunk, String modelUsed) {
+                            main.post(() -> {
+                                if (!ses.running || ses.runId != runId) return;
+                                ses.lastEventAt = SystemClock.elapsedRealtime();
+                                if (modelUsed != null && !modelUsed.isEmpty()) ses.actualModel = modelUsed;
+                                acc.append(chunk);
+                                ensureStreamMsg.run();
+                                streamMsg[0].text = acc.toString();
+                                ses.lastReply = streamMsg[0].text;
+                                ses.gotText = true;
+                                for (Listener l : new ArrayList<>(listeners)) l.onStream(ses, streamMsg[0]);
+                            });
+                        }
+
+                        @Override
+                        public void onComplete(String fullText, String actualModel) {
+                            main.post(() -> finishNativeSuccess(ses, runId, streamMsg[0], fullText, actualModel));
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            main.post(() -> finishNativeError(ses, runId, streamMsg[0], message));
+                        }
+                    });
+        } else {
+            OpenAiCompatClient.send(app, ses.id, history, prompt, files, modelSpec, new OpenAiCompatClient.ChatCallback() {
+                @Override
+                public void onDelta(String chunk, String modelUsed) {
+                    main.post(() -> {
+                        if (!ses.running || ses.runId != runId) return;
+                        ses.lastEventAt = SystemClock.elapsedRealtime();
+                        if (modelUsed != null && !modelUsed.isEmpty()) ses.actualModel = modelUsed;
+                        acc.append(chunk);
+                        ensureStreamMsg.run();
+                        streamMsg[0].text = acc.toString();
+                        ses.lastReply = streamMsg[0].text;
+                        ses.gotText = true;
+                        for (Listener l : new ArrayList<>(listeners)) l.onStream(ses, streamMsg[0]);
+                    });
+                }
+
+                @Override
+                public void onComplete(String fullText, String actualModel) {
+                    main.post(() -> finishNativeSuccess(ses, runId, streamMsg[0], fullText, actualModel));
+                }
+
+                @Override
+                public void onError(String message) {
+                    main.post(() -> finishNativeError(ses, runId, streamMsg[0], message));
+                }
+            });
+        }
+    }
+
+    private void finishNativeSuccess(Sessions.Session ses, int runId, Sessions.Msg streamMsg, String fullText, String actualModel) {
+        if (!ses.running || ses.runId != runId) return;
+        if (actualModel != null && !actualModel.isEmpty()) ses.actualModel = actualModel;
+        String clean = fullText == null ? "" : fullText.trim();
+        if (clean.contains(QUIET)) {
+            ses.quietSaid = true;
+            clean = clean.replace(QUIET, "").trim();
+        }
+        if (streamMsg != null) {
+            if (clean.isEmpty()) {
+                ses.messages.remove(streamMsg);
+            } else {
+                streamMsg.text = clean;
+                ses.lastReply = clean;
+                ses.gotText = true;
+            }
+            sessions.save(ses);
+            for (Listener l : new ArrayList<>(listeners)) l.onStream(ses, streamMsg);
+        } else if (!clean.isEmpty()) {
+            add(ses, Bubble.Kind.BUDDY, clean);
+            ses.lastReply = clean;
+            ses.gotText = true;
+        }
+        if (!clean.isEmpty() && Prefs.speakReplies(app) && !CodexLive.on() && ses.parent.isEmpty()) {
+            Voice.speak(app, clean);
+        }
+        ses.running = false;
+        ses.status = "";
+        runEnded(ses, false);
+        if (!ses.member.isEmpty()) Team.reported(this, ses);
+        if (!ses.lastReply.isEmpty()) {
+            Prefs.setHadReply(app);
+            if (ses.parent.isEmpty()) flash(ses, ses.lastReply);
+        }
+        String left;
+        synchronized (ses.notes) {
+            left = ses.notes.isEmpty() ? null : android.text.TextUtils.join("\n", ses.notes);
+            ses.notes.clear();
+        }
+        if (left != null) {
+            final String msg = left;
+            main.post(() -> {
+                if (!ses.running) sendNoteAsMessage(ses, msg);
+            });
+        }
+        changed();
+    }
+
+    private void finishNativeError(Sessions.Session ses, int runId, Sessions.Msg streamMsg, String message) {
+        if (!ses.running || ses.runId != runId) return;
+        if (streamMsg != null && streamMsg.text.isEmpty()) {
+            ses.messages.remove(streamMsg);
+        }
+        ses.running = false;
+        ses.status = "";
+        if (ses.outcome == null) ses.outcome = "failed";
+        add(ses, Bubble.Kind.ERROR, message == null || message.isEmpty() ? app.getString(R.string.hub_something_wrong) : message);
+        runEnded(ses, false);
+        if (!ses.member.isEmpty()) Team.reported(this, ses);
         changed();
     }
 

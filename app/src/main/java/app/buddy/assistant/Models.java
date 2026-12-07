@@ -103,13 +103,26 @@ final class Models {
     }
 
     private static String key(String backend) {
-        return "codex".equals(backend) || "opencode".equals(backend) || "agy".equals(backend) || "grok".equals(backend)
+        return Account.GEMINI.equals(backend) || Account.OPENAI_COMPAT.equals(backend)
+                || "codex".equals(backend) || "opencode".equals(backend) || "agy".equals(backend) || "grok".equals(backend)
                 || "copilot".equals(backend) || "pi".equals(backend) || "vibe".equals(backend) || "muse".equals(backend)
                 ? backend : "claude";
     }
 
     /** The agent's own models (its plan's, or OpenCode's), "" (its default) first; only that until it has reported. */
     static String[][] forBackend(String backend) {
+        if (Account.GEMINI.equals(backend)) return withDefault(GeminiClient.modelsTable());
+        if (Account.OPENAI_COMPAT.equals(backend)) {
+            java.util.List<String[]> rows = new java.util.ArrayList<>();
+            rows.add(NONE[0]);
+            for (OpenAiCompatClient.Endpoint ep : OpenAiCompatClient.all(BuddyApp.context())) {
+                if (!ep.model.isEmpty()) rows.add(new String[]{OpenAiCompatClient.ref(ep.id, ep.model), ep.model, ""});
+                for (String m : ep.fetchedModels) {
+                    if (!m.equals(ep.model)) rows.add(new String[]{OpenAiCompatClient.ref(ep.id, m), m, ""});
+                }
+            }
+            return withDefault(rows.toArray(new String[0][]));
+        }
         String[][] l = live.get(key(backend));
         return withDefault(l != null ? l : NONE);
     }
@@ -121,14 +134,17 @@ final class Models {
 
     /** A real model id of this agent, as an example for the "other" field ("…" until it has reported). */
     static String example(String backend) {
+        if (Account.GEMINI.equals(backend)) return GeminiClient.MODEL_HYDROGEN;
+        if (Account.OPENAI_COMPAT.equals(backend)) return "gpt-4o";
         String[][] l = live.get(key(backend));
         return l != null && l.length > 1 ? l[1][0] : "…";
     }
 
     /** The row of a model in the agent's list; a dated id ("claude-opus-5-5-20261001") finds its undated row. */
     private static String[] row(String backend, String id) {
-        String[][] l = live.get(key(backend));
-        if (l == null || id == null || id.isEmpty()) return null;
+        if (id == null || id.isEmpty()) return null;
+        String[][] l = Account.GEMINI.equals(backend) ? GeminiClient.modelsTable() : live.get(key(backend));
+        if (l == null) return null;
         for (String[] m : l) if (m[0].equals(id)) return m;
         String[] best = null; // the longest match: "claude-opus-5-5-2026…" is Opus 5.5's, not Opus 5's
         for (String[] m : l)
@@ -143,6 +159,24 @@ final class Models {
      */
     static java.util.List<String[]> options(String backend, boolean services) {
         java.util.List<String[]> out = new java.util.ArrayList<>();
+        if (Account.GEMINI.equals(backend)) {
+            out.add(new String[]{"", BuddyApp.str(R.string.models_default), ""});
+            out.add(new String[]{null, "Firebase AI Logic"});
+            String[][] table = GeminiClient.modelsTable();
+            for (int i = 1; i < table.length; i++) out.add(table[i]);
+            return out;
+        }
+        if (Account.OPENAI_COMPAT.equals(backend)) {
+            out.add(new String[]{"", BuddyApp.str(R.string.models_default), ""});
+            for (OpenAiCompatClient.Endpoint ep : OpenAiCompatClient.all(BuddyApp.context())) {
+                out.add(new String[]{null, ep.name + " (" + OpenAiCompatClient.hostLabel(ep.baseUrl) + ")"});
+                if (!ep.model.isEmpty()) out.add(new String[]{OpenAiCompatClient.ref(ep.id, ep.model), ep.model});
+                for (String m : ep.fetchedModels) {
+                    if (!m.equals(ep.model)) out.add(new String[]{OpenAiCompatClient.ref(ep.id, m), m});
+                }
+            }
+            return out;
+        }
         String[][] own = forBackend(backend);
         // (Claude Code, Codex and Pi can be there for the services alone: then they have no models of their own)
         boolean plan = !("claude".equals(backend) || "codex".equals(backend) || "pi".equals(backend))
@@ -307,6 +341,11 @@ final class Models {
     /** The line under a model in the pickers: its id (or what Default means), with its context size when known. */
     static String detail(String backend, String id, String defaultHint) {
         if (id.isEmpty()) return defaultHint;
+        if (Account.OPENAI_COMPAT.equals(backend) && id.startsWith(OpenAiCompatClient.REF_PREFIX)) {
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.resolveEndpoint(BuddyApp.context(), id);
+            String m = OpenAiCompatClient.resolveModelName(BuddyApp.context(), id);
+            return ep != null ? ep.name + " · " + m : m;
+        }
         long w = window(id);
         String shown = Providers.of(id) != null ? Providers.model(id) : id;
         return w > 0 ? shown + " · " + BuddyApp.str(R.string.models_context, tokens(w)) : shown;
@@ -363,6 +402,7 @@ final class Models {
      * A service model that lists its levels (DeepSeek: low, high, max) keeps only those, besides Auto.
      */
     static String[][] efforts(Sessions.Session s) {
+        if (Account.OPENAI_COMPAT.equals(s.backend)) return null;
         String ref = effective(s);
         Providers.P p = Providers.of(ref);
         java.util.List<String> levels;
@@ -448,6 +488,13 @@ final class Models {
     /** The chat's model for display: the one picked, or what "Default" really is when the agent told us. */
     static String shownModel(Sessions.Session s) {
         String eff = effective(s);
+        if (Account.OPENAI_COMPAT.equals(s.backend)) {
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.resolveEndpoint(BuddyApp.context(), eff);
+            String modelName = OpenAiCompatClient.resolveModelName(BuddyApp.context(), eff);
+            if (!modelName.isEmpty()) return ep != null ? modelName + " · " + ep.name : modelName;
+            if (!s.actualModel.isEmpty()) return s.actualModel;
+            return BuddyApp.str(R.string.models_default_openai_compat);
+        }
         Providers.P p = Providers.of(eff);
         if (p != null) return BuddyApp.str(R.string.models_via, serviceModelName(p, Providers.model(eff)), p.name);
         if (!eff.isEmpty()) return label(s.backend, eff); // the chat's pick, or the user's default for the agent
@@ -463,6 +510,13 @@ final class Models {
     /** What "Default" means for this chat, for the pickers. */
     static String defaultHint(Sessions.Session s) {
         String d = agentDefault(s.backend);
+        if (Account.OPENAI_COMPAT.equals(s.backend)) {
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.resolveEndpoint(BuddyApp.context(), d);
+            String m = OpenAiCompatClient.resolveModelName(BuddyApp.context(), d);
+            if (ep != null && !m.isEmpty()) return ep.name + " · " + m;
+            if (!s.actualModel.isEmpty()) return s.actualModel;
+            return defaultHint(s.backend);
+        }
         Providers.P p = Providers.of(d);
         if (p != null) return BuddyApp.str(R.string.models_via, Providers.model(d), p.name);
         if (!d.isEmpty()) return label(s.backend, d);
@@ -475,6 +529,12 @@ final class Models {
 
     /** What the agent's own default is, before it has said. */
     static String defaultHint(String backend) {
+        if (Account.GEMINI.equals(backend)) return BuddyApp.str(R.string.models_default_gemini);
+        if (Account.OPENAI_COMPAT.equals(backend)) {
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.active(BuddyApp.context());
+            return ep != null && !ep.model.isEmpty() ? ep.name + " · " + ep.model
+                    : BuddyApp.str(R.string.models_default_openai_compat);
+        }
         if ("claude".equals(backend) && !claudeDefault.isEmpty())
             return BuddyApp.str(R.string.models_default_now, nameOf(backend, claudeDefault));
         if ("claude".equals(backend)) return BuddyApp.str(R.string.models_default_claude);
@@ -508,6 +568,11 @@ final class Models {
 
     static String label(String backend, String model) {
         if (model == null || model.isEmpty()) return BuddyApp.str(R.string.models_default);
+        if (Account.OPENAI_COMPAT.equals(backend) && model.startsWith(OpenAiCompatClient.REF_PREFIX)) {
+            OpenAiCompatClient.Endpoint ep = OpenAiCompatClient.resolveEndpoint(BuddyApp.context(), model);
+            String m = OpenAiCompatClient.resolveModelName(BuddyApp.context(), model);
+            return ep != null ? m + " · " + ep.name : m;
+        }
         Providers.P p = Providers.of(model);
         if (p != null) return BuddyApp.str(R.string.models_via, serviceModelName(p, Providers.model(model)), p.name);
         String[] row = row(backend, model);

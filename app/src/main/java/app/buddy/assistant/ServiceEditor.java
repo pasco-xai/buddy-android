@@ -106,10 +106,13 @@ final class ServiceEditor {
         local.run();
         anthropic.addTextChangedListener(typed);
         openai.addTextChangedListener(typed);
+        EditText manualModel = field(a, a.getString(R.string.api_keys_manual_model_hint), false);
+        if (!adding && !p.model.isEmpty()) manualModel.setText(p.model);
         c.addView(name, gap(a, 12));
         c.addView(key, gap(a, 8));
         c.addView(anthropic, gap(a, 8));
         c.addView(openai, gap(a, 8));
+        c.addView(manualModel, gap(a, 8));
         c.addView(text(a, a.getString(R.string.api_keys_addresses_info), 13, MUTED), gap(a, 6));
         c.addView(localInfo, gap(a, 6));
         TextView status = text(a, "", 13, MUTED);
@@ -166,6 +169,7 @@ final class ServiceEditor {
         save.setOnClickListener(v -> {
             String n = name.getText().toString().trim(), k = key.getText().toString().trim();
             String an = anthropic.getText().toString().trim(), oa = openai.getText().toString().trim();
+            String customMod = manualModel.getText().toString().trim();
             if (n.isEmpty()) n = !oa.isEmpty() || !an.isEmpty() ? hostName(!oa.isEmpty() ? oa : an) : "";
             if (adding && k.isEmpty() && !localOnly(an, oa)) {
                 key.requestFocus();
@@ -198,6 +202,14 @@ final class ServiceEditor {
                 } catch (Exception e) {
                     err = e.getMessage();
                 }
+                if ((models == null || models.length() == 0) && !customMod.isEmpty()) {
+                    try {
+                        models = new org.json.JSONArray().put(new org.json.JSONObject()
+                                .put("id", customMod).put("name", customMod).put("window", 0)
+                                .put("efforts", new org.json.JSONArray()));
+                    } catch (Exception ignored) {
+                    }
+                }
                 final org.json.JSONArray m = models;
                 final String error = err;
                 a.runOnUiThread(() -> {
@@ -213,6 +225,7 @@ final class ServiceEditor {
                     q.anthropic = an;
                     q.openai = oa;
                     q.models = m;
+                    if (!customMod.isEmpty()) q.model = customMod;
                     try {
                         Providers.save(a, q, !k.isEmpty() ? k : adding || old == null ? useKey : null);
                     } catch (Exception e) {
