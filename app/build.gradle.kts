@@ -29,6 +29,12 @@ android {
     // Without them, assembleRelease produces an unsigned APK.
     val keystorePath = System.getenv("BUDDY_KEYSTORE")
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         if (keystorePath != null) {
             create("release") {
                 storeFile = file(keystorePath)
@@ -39,14 +45,6 @@ android {
         }
     }
 
-    // github: the release on GitHub, which updates itself from GitHub releases.
-    // fdroid: built and signed by F-Droid from this source; the same app without the self-updater (F-Droid updates it).
-    flavorDimensions += "store"
-    productFlavors {
-        create("github") { dimension = "store" }
-        create("fdroid") { dimension = "store" }
-    }
-
     // No Google-only dependency blob and no git details in the APK: F-Droid requires the first, and both keep the
     // fdroid APK the same whoever builds it (F-Droid's reproducible build compares its APK with the one on GitHub).
     dependenciesInfo {
@@ -55,6 +53,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = false
             vcsInfo.include = false
